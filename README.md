@@ -1,0 +1,2 @@
+# NewBingChineseKeyboardVModeLikeWetype
+适配新版必应中文输入法的类似微信输入法的模式插件
