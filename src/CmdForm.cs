@@ -23,8 +23,8 @@ namespace BingVMode
             Text = "Bing V 模式 · 命令执行";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.Sizable;
-            MinimumSize = new Size(640, 420);
-            Size = new Size(760, 520);
+            MinimumSize = new Size(640, 440);
+            Size = new Size(760, 540);
             BackColor = Color.FromArgb(32, 32, 36);
             ForeColor = Color.FromArgb(240, 240, 245);
             Font = new Font("Microsoft YaHei UI", 9.5f);
@@ -39,23 +39,8 @@ namespace BingVMode
             title.Location = new Point(16, 14);
             Controls.Add(title);
 
-            rbPs = new RadioButton();
-            rbPs.Text = "PowerShell";
-            rbPs.ForeColor = Color.FromArgb(220, 220, 225);
-            rbPs.Location = new Point(140, 20);
-            rbPs.AutoSize = true;
-            rbPs.Checked = true;
-            Controls.Add(rbPs);
-
-            rbCmd = new RadioButton();
-            rbCmd.Text = "CMD";
-            rbCmd.ForeColor = Color.FromArgb(220, 220, 225);
-            rbCmd.Location = new Point(250, 20);
-            rbCmd.AutoSize = true;
-            Controls.Add(rbCmd);
-
             Label lbl = new Label();
-            lbl.Text = "命令（Enter 执行，Shift+Enter 换行）";
+            lbl.Text = "输入命令（Enter 执行，Shift+Enter 换行）";
             lbl.ForeColor = Color.FromArgb(154, 154, 164);
             lbl.AutoSize = true;
             lbl.Location = new Point(18, 52);
@@ -63,7 +48,7 @@ namespace BingVMode
 
             txtCmd = new TextBox();
             txtCmd.Location = new Point(18, 74);
-            txtCmd.Size = new Size(620, 56);
+            txtCmd.Size = new Size(716, 70);
             txtCmd.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             txtCmd.Multiline = true;
             txtCmd.ScrollBars = ScrollBars.Vertical;
@@ -75,25 +60,40 @@ namespace BingVMode
             txtCmd.KeyDown += TxtCmd_KeyDown;
             Controls.Add(txtCmd);
 
-            btnRun = MakeButton("运行", 648, 74, 86, true);
+            rbPs = new RadioButton();
+            rbPs.Text = "PowerShell";
+            rbPs.ForeColor = Color.FromArgb(220, 220, 225);
+            rbPs.Location = new Point(18, 152);
+            rbPs.AutoSize = true;
+            rbPs.Checked = true;
+            Controls.Add(rbPs);
+
+            rbCmd = new RadioButton();
+            rbCmd.Text = "CMD";
+            rbCmd.ForeColor = Color.FromArgb(220, 220, 225);
+            rbCmd.Location = new Point(130, 152);
+            rbCmd.AutoSize = true;
+            Controls.Add(rbCmd);
+
+            btnRun = MakeButton("运行", 456, 148, 86, true);
             btnRun.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnRun.Click += delegate { RunCommand(); };
             Controls.Add(btnRun);
 
-            btnStop = MakeButton("停止", 648, 110, 86, false);
+            btnStop = MakeButton("停止", 552, 148, 86, false);
             btnStop.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnStop.Enabled = false;
             btnStop.Click += delegate { StopCommand(); };
             Controls.Add(btnStop);
 
-            btnClear = MakeButton("清空输出", 648, 146, 86, false);
+            btnClear = MakeButton("清空输出", 648, 148, 86, false);
             btnClear.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnClear.Click += delegate { rtbOut.Clear(); };
             Controls.Add(btnClear);
 
             rtbOut = new RichTextBox();
-            rtbOut.Location = new Point(18, 146);
-            rtbOut.Size = new Size(620, 300);
+            rtbOut.Location = new Point(18, 188);
+            rtbOut.Size = new Size(716, 280);
             rtbOut.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             rtbOut.BackColor = Color.FromArgb(20, 20, 22);
             rtbOut.ForeColor = Color.FromArgb(220, 220, 225);
@@ -108,7 +108,7 @@ namespace BingVMode
             lblStatus.Text = "就绪。命令在本机执行，请谨慎运行。";
             lblStatus.ForeColor = Color.FromArgb(154, 154, 164);
             lblStatus.AutoSize = false;
-            lblStatus.Location = new Point(18, 456);
+            lblStatus.Location = new Point(18, 476);
             lblStatus.Size = new Size(716, 20);
             lblStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             Controls.Add(lblStatus);
@@ -288,7 +288,6 @@ namespace BingVMode
 
         private static string QuoteForCmd(string s)
         {
-            // Wrap for cmd.exe -Command argument: use double quotes and escape inner quotes.
             if (s == null) return "\"\"";
             return "\"" + s.Replace("\"", "\\\"") + "\"";
         }
