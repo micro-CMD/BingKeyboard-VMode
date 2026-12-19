@@ -72,7 +72,7 @@ namespace BingVMode
         };
         private static readonly string[] MenuDescs = {
             "四则、函数、汇率、单位、日期", "最近复制的文本", "一键发送预设短语", "调用 Windows 语音输入 (Win+H)",
-            "标点、数学、货币、表情", "OpenRouter、自定义网址或豆包网页版", "在手机浏览器查看剪贴板文本", "扩展设置与常用语管理"
+            "打开系统原生符号/表情面板 (Win+.)", "OpenRouter、自定义网址或豆包网页版", "在手机浏览器查看剪贴板文本", "扩展设置与常用语管理"
         };
 
         // ----- state -----
@@ -98,6 +98,7 @@ namespace BingVMode
         public Func<string, bool> OnCopy;
         public Action OnOpenSettings;
         public Action OnVoice;
+        public Action OnSymbols;
         public Action OnAi;
         public Action OnCommand;
 
@@ -548,7 +549,7 @@ namespace BingVMode
                 case 1: SetPage(PanelPage.Clipboard); break;
                 case 2: SetPage(PanelPage.Phrases); break;
                 case 3: ClosePanel(); if (OnVoice != null) OnVoice(); break;
-                case 4: SetPage(PanelPage.Symbols); break;
+                case 4: ClosePanel(); if (OnSymbols != null) OnSymbols(); break;
                 case 5: ClosePanel(); if (OnAi != null) OnAi(); break;
                 case 6: SetPage(PanelPage.Transfer); break;
                 case 7: ClosePanel(); if (OnOpenSettings != null) OnOpenSettings(); break;

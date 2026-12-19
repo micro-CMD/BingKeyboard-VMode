@@ -300,6 +300,7 @@ namespace BingVMode
             _panel.OnCopy = CopyToClipboard;
             _panel.OnOpenSettings = OpenSettings;
             _panel.OnVoice = OpenVoiceTyping;
+            _panel.OnSymbols = OpenSystemSymbols;
             _panel.OnAi = OpenAiAssistant;
             _panel.OnCommand = OpenCommandWindow;
 
@@ -932,6 +933,22 @@ namespace BingVMode
                 Log.Write("Voice: sent Win+H");
             }
             catch (Exception ex) { Log.Write("OpenVoiceTyping: " + ex.Message); }
+        }
+
+        private void OpenSystemSymbols()
+        {
+            try
+            {
+                // Win+. opens the Windows emoji/symbol picker (native symbol list).
+                Native.INPUT[] inputs = new Native.INPUT[4];
+                inputs[0] = MakeVk(0x5B, false); // LWIN
+                inputs[1] = MakeVk(0xBE, false); // OEM_PERIOD '.'
+                inputs[2] = MakeVk(0xBE, true);
+                inputs[3] = MakeVk(0x5B, true);
+                Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
+                Log.Write("Symbols: sent Win+.");
+            }
+            catch (Exception ex) { Log.Write("OpenSystemSymbols: " + ex.Message); }
         }
 
         private static Native.INPUT MakeVk(int vk, bool up)
