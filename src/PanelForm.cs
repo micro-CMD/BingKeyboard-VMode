@@ -88,6 +88,7 @@ namespace BingVMode
         private List<string> _phrases = new List<string>();
         private int _calcCmdMode = 0; // 0=calc, 1=PowerShell, 2=CMD
         private bool _cmdRunning = false;
+        private int _scroll = 0;
         private List<Rectangle> _hits = new List<Rectangle>();
         private Point _caret;
         private int _w = 600, _h = 400;
@@ -283,6 +284,7 @@ namespace BingVMode
                 Expr = "";
                 _calcCmdMode = 0;
                 _cmdRunning = false;
+                _scroll = 0;
                 UpdateCalc();
                 Sel = _calc.Count > 0 ? 0 : -1;
             }
@@ -485,7 +487,8 @@ namespace BingVMode
                 case PanelPage.Calc:
                     if (_calc.Count > 0)
                     {
-                        Sel = (Sel + dy + _calc.Count) % _calc.Count;
+                        Sel = Math.Max(0, Math.Min(_calc.Count - 1, Sel + dy));
+                        EnsureCalcScroll();
                         Invalidate();
                     }
                     break;
@@ -593,16 +596,18 @@ namespace BingVMode
                     if (idx == 0)
                     {
                         _calcCmdMode = (_calcCmdMode == 1) ? 0 : 1;
+                        _scroll = 0;
                         if (_calcCmdMode == 0) UpdateCalc(); else { _calc.Clear(); Sel = -1; }
                         LayoutAndPosition(); Invalidate();
                     }
                     else if (idx == 1)
                     {
                         _calcCmdMode = (_calcCmdMode == 2) ? 0 : 2;
+                        _scroll = 0;
                         if (_calcCmdMode == 0) UpdateCalc(); else { _calc.Clear(); Sel = -1; }
                         LayoutAndPosition(); Invalidate();
                     }
-                    else { int ci = idx - 2; if (ci >= 0 && ci < _calc.Count) { Sel = ci; CommitAndClose(_calc[ci].Text); } }
+                    else { int ci = _scroll + (idx - 2); if (ci >= 0 && ci < _calc.Count) { Sel = ci; CommitAndClose(_calc[ci].Text); } }
                     break;
                 case PanelPage.Clipboard:
                     if (idx < _clips.Count) { Sel = idx; CommitAndClose(_clips[idx].Text); }
@@ -659,9 +664,19 @@ namespace BingVMode
                         }
                         else
                         {
-                            for (int i = 0; i < _calc.Count; i++)
-                                _hits.Add(new Rectangle(Pad, listTop + i * RowH, w - Pad * 2, RowH - 2));
-                            h = listTop + _calc.Count * RowH + 6 + 22 + Pad;
+                            int rowH = (_calcCmdMode != 0) ? 22 : RowH;
+                            int maxH = Screen.FromPoint(_caret).WorkingArea.Height - 120;
+                            int maxRows = Math.Max(4, (maxH - listTop - 6 - 22 - Pad) / rowH);
+                            int visible = Math.Min(_calc.Count, maxRows);
+                            if (_scroll > _calc.Count - visible) _scroll = Math.Max(0, _calc.Count - visible);
+                            if (_scroll < 0) _scroll = 0;
+                            for (int i = 0; i < visible; i++)
+                            {
+                                int idx = _scroll + i;
+                                if (idx >= _calc.Count) break;
+                                _hits.Add(new Rectangle(Pad, listTop + i * rowH, w - Pad * 2, rowH - 2));
+                            }
+                            h = listTop + visible * rowH + 6 + 22 + Pad;
                         }
                     }
                     break;
@@ -886,34 +901,48 @@ namespace BingVMode
             }
             else
             {
-                for (int i = 0; i < _calc.Count && (i + 2) < _hits.Count; i++)
+                int visible = Math.Max(0, _hits.Count - 2);
+                bool compact = _calcCmdMode != 0;
+                for (int vi = 0; vi < visible; vi++)
                 {
+                    int i = _scroll + vi;
+                    if (i >= _calc.Count) break;
                     Candidate c = _calc[i];
-                    Rectangle r = _hits[i + 2]; // +2 for option hits
+                    Rectangle r = _hits[vi + 2]; // +2 for option hits
                     bool selected = i == Sel;
-                    if (selected) FillRound(g, r, CSelectFill, 8);
-                    Rectangle badge = new Rectangle(r.X + 8, r.Y + (r.Height - 22) / 2, 22, 22);
-                    FillRound(g, badge, selected ? Color.FromArgb(80, 255, 255, 255) : CCard, 6);
-                    Txt(g, (i + 1).ToString(), fBadge, selected ? CSelectText : CMuted, badge, FCenter);
-                    int x = r.X + 40;
-                    int rightReserve = 0;
-                    int subW = 0;
-                    if (!string.IsNullOrEmpty(c.Sub))
+                    if (selected) FillRound(g, r, CSelectFill, compact ? 4 : 8);
+
+                    if (compact)
                     {
-                        subW = Math.Min(Measure(c.Sub, fSub), r.Width / 2 - 10);
-                        rightReserve = subW + 14;
+                        Rectangle mr = new Rectangle(r.X + 6, r.Y, r.Width - 12, r.Height);
+                        Color mc = selected ? CSelectText : CText;
+                        if (!selected && c.Kind == "cmderr") mc = Color.FromArgb(255, 190, 120);
+                        if (!selected && c.Kind == "cmdsub") mc = CMuted;
+                        Txt(g, c.Text, fSub, mc, mr, FLeft);
                     }
-                    Font mf = (c.Kind == "result" || c.Kind == "rmb" || c.Kind == "rmb2") ? fCard : fBody;
-                    Rectangle mr = new Rectangle(x, r.Y, r.Width - 48 - rightReserve, r.Height);
-                    Color mc = selected ? CSelectText : CText;
-                    if (!selected && c.Kind == "result") mc = SystemColors.HotTrack;
-                    if (!selected && c.Kind == "cmdout") mc = CText;
-                    if (!selected && c.Kind == "cmderr") mc = Color.FromArgb(255, 190, 120);
-                    Txt(g, c.Text, mf, mc, mr, FLeft);
-                    if (subW > 0)
+                    else
                     {
-                        Rectangle sr = new Rectangle(r.Right - 12 - subW, r.Y, subW, r.Height);
-                        Txt(g, c.Sub, fSub, selected ? CSelectText : CMuted, sr, FRight);
+                        Rectangle badge = new Rectangle(r.X + 8, r.Y + (r.Height - 22) / 2, 22, 22);
+                        FillRound(g, badge, selected ? Color.FromArgb(80, 255, 255, 255) : CCard, 6);
+                        Txt(g, (i + 1).ToString(), fBadge, selected ? CSelectText : CMuted, badge, FCenter);
+                        int x = r.X + 40;
+                        int rightReserve = 0;
+                        int subW = 0;
+                        if (!string.IsNullOrEmpty(c.Sub))
+                        {
+                            subW = Math.Min(Measure(c.Sub, fSub), r.Width / 2 - 10);
+                            rightReserve = subW + 14;
+                        }
+                        Font mf = (c.Kind == "result" || c.Kind == "rmb" || c.Kind == "rmb2") ? fCard : fBody;
+                        Rectangle mr = new Rectangle(x, r.Y, r.Width - 48 - rightReserve, r.Height);
+                        Color mc = selected ? CSelectText : CText;
+                        if (!selected && c.Kind == "result") mc = SystemColors.HotTrack;
+                        Txt(g, c.Text, mf, mc, mr, FLeft);
+                        if (subW > 0)
+                        {
+                            Rectangle sr = new Rectangle(r.Right - 12 - subW, r.Y, subW, r.Height);
+                            Txt(g, c.Sub, fSub, selected ? CSelectText : CMuted, sr, FRight);
+                        }
                     }
                 }
             }
@@ -945,6 +974,34 @@ namespace BingVMode
             Txt(g, text, fSub, selected ? CSelectText : CText, tr, FLeft);
         }
 
+        private void EnsureCalcScroll()
+        {
+            if (Page != PanelPage.Calc) return;
+            int rowH = (_calcCmdMode != 0) ? 22 : RowH;
+            int optTop = Pad + HeaderH + 10 + 46 + 8;
+            int listTop = optTop + 24 + 8;
+            int maxH = Screen.FromPoint(_caret).WorkingArea.Height - 120;
+            int maxRows = Math.Max(4, (maxH - listTop - 6 - 22 - Pad) / rowH);
+            int visible = Math.Min(_calc.Count, maxRows);
+            if (visible <= 0) { _scroll = 0; return; }
+            if (Sel < 0) Sel = 0;
+            if (Sel < _scroll) _scroll = Sel;
+            if (Sel >= _scroll + visible) _scroll = Sel - visible + 1;
+            int maxScroll = Math.Max(0, _calc.Count - visible);
+            if (_scroll > maxScroll) _scroll = maxScroll;
+            if (_scroll < 0) _scroll = 0;
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (Page != PanelPage.Calc || _calc.Count == 0) return;
+            int delta = e.Delta > 0 ? -3 : 3;
+            _scroll = Math.Max(0, Math.Min(Math.Max(0, _calc.Count - 1), _scroll + delta));
+            LayoutAndPosition();
+            Invalidate();
+        }
+
         private void RunCalcCommand()
         {
             if (_cmdRunning) return;
@@ -955,6 +1012,7 @@ namespace BingVMode
             _calc.Clear();
             _calc.Add(new Candidate((ps ? "PS> " : "CMD> ") + OneLine(cmd, 120), "", "cmdout"));
             Sel = -1;
+            _scroll = 0;
             LayoutAndPosition();
             Invalidate();
 
@@ -1009,6 +1067,7 @@ namespace BingVMode
                             _calc.Add(new Candidate("[退出码 " + exitCode + "]", "", "cmdsub"));
                         }
                         Sel = _calc.Count > 0 ? 0 : -1;
+                        _scroll = 0;
                         LayoutAndPosition();
                         Invalidate();
                     });
