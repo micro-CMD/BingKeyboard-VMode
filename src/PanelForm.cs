@@ -65,11 +65,12 @@ namespace BingVMode
         private const int SymCellH = 44;
 
         private static readonly string[] MenuTitles = {
-            "计算", "剪贴板", "常用语", "语音输入", "符号", "AI助手", "隔空传送", "设置"
+            "计算", "剪贴板", "常用语", "语音输入", "符号", "AI助手", "隔空传送", "设置", "命令"
         };
         private static readonly string[] MenuDescs = {
             "四则、函数、汇率、单位、日期", "最近复制的文本", "一键发送预设短语", "调用 Windows 语音输入 (Win+H)",
-            "标点、数学、货币、表情", "OpenRouter、自定义网址或豆包网页版", "在手机浏览器查看剪贴板文本", "扩展设置与常用语管理"
+            "标点、数学、货币、表情", "OpenRouter、自定义网址或豆包网页版", "在手机浏览器查看剪贴板文本", "扩展设置与常用语管理",
+            "执行 PowerShell / CMD 命令并查看输出"
         };
 
         // ----- state -----
@@ -94,6 +95,7 @@ namespace BingVMode
         public Action OnOpenSettings;
         public Action OnVoice;
         public Action OnAi;
+        public Action OnCommand;
 
         public bool IsOpen { get { return Visible && Page != PanelPage.Hidden; } }
 
@@ -345,7 +347,7 @@ namespace BingVMode
             switch (Page)
             {
                 case PanelPage.Menu:
-                    if (ch >= '1' && ch <= '8')
+                    if (ch >= '1' && ch <= (char)('0' + MenuTitles.Length))
                     {
                         MenuIndex = ch - '1';
                         ActivateMenuIndex(MenuIndex);
@@ -452,10 +454,14 @@ namespace BingVMode
             {
                 case PanelPage.Menu:
                     {
+                        int count = MenuTitles.Length;
+                        int rows = (count + 1) / 2;
                         int row = MenuIndex / 2, col = MenuIndex % 2;
                         if (dx != 0) col = (col + dx + 2) % 2;
-                        if (dy != 0) row = (row + dy + 4) % 4;
-                        MenuIndex = row * 2 + col;
+                        if (dy != 0) row = (row + dy + rows) % rows;
+                        int next = row * 2 + col;
+                        if (next >= count) next = count - 1;
+                        MenuIndex = next;
                         Sel = MenuIndex;
                         Invalidate();
                     }
@@ -531,6 +537,7 @@ namespace BingVMode
                 case 5: ClosePanel(); if (OnAi != null) OnAi(); break;
                 case 6: SetPage(PanelPage.Transfer); break;
                 case 7: ClosePanel(); if (OnOpenSettings != null) OnOpenSettings(); break;
+                case 8: ClosePanel(); if (OnCommand != null) OnCommand(); break;
             }
         }
 
@@ -601,12 +608,14 @@ namespace BingVMode
                         int gapY = 8;
                         w = Pad * 2 + cardW * 2 + gapX;
                         int top = Pad;
-                        for (int i = 0; i < 8; i++)
+                        int count = MenuTitles.Length;
+                        for (int i = 0; i < count; i++)
                         {
                             int row = i / 2, col = i % 2;
                             _hits.Add(new Rectangle(Pad + col * (cardW + gapX), top + row * (cardH + gapY), cardW, cardH));
                         }
-                        h = top + 4 * cardH + 3 * gapY + Pad;
+                        int rows = (count + 1) / 2;
+                        h = top + rows * cardH + (rows - 1) * gapY + Pad;
                     }
                     break;
                 case PanelPage.Calc:
@@ -780,7 +789,7 @@ namespace BingVMode
         private void PaintMenu(Graphics g, int w, int h)
         {
             DrawHeader(g, "", "");
-            for (int i = 0; i < _hits.Count && i < 8; i++)
+            for (int i = 0; i < _hits.Count && i < MenuTitles.Length; i++)
             {
                 Rectangle r = _hits[i];
                 bool selected = i == MenuIndex;
