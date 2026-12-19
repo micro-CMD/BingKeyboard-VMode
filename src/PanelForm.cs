@@ -68,7 +68,7 @@ namespace BingVMode
         private const int SymCellH = 44;
 
         private static readonly string[] MenuTitles = {
-            "计算", "剪贴板", "常用语", "语音输入", "符号", "AI助手", "隔空传送", "设置"
+            "计算", "剪贴板", "常用语", "语音输入", "表情符号", "AI助手", "隔空传送", "设置"
         };
         private static readonly string[] MenuDescs = {
             "四则、函数、汇率、单位、日期", "最近复制的文本", "一键发送预设短语", "调用 Windows 语音输入 (Win+H)",

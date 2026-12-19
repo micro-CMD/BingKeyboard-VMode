@@ -466,7 +466,7 @@ namespace BingVMode
                 "Bing V 模式扩展（Bing Keyboard 增强模块）\n\n" +
                 "在 Bing 输入法“中文模式”下按 v 打开 V 面板：\n" +
                 "  1 计算 / 单位换算 / 汇率 / 日期   2 剪贴板   3 常用语   4 语音输入(Win+H)\n" +
-                "  5 符号   6 AI 问答（OpenRouter / 自定义网址 / 豆包网页版）   7 隔空传送   8 设置   9 命令\n\n" +
+                "  5 表情符号   6 AI 问答（OpenRouter / 自定义网址 / 豆包网页版）   7 隔空传送   8 设置\n\n" +
                 "计算示例：12+3*4、sqrt(16)+2^3、sin(30)、100+20%、2^10\n" +
                 "换算示例：100usd to cny、1m to cm、100c to f、1kg to 斤、1gb to mb\n" +
                 "日期示例：2026-12-31 - 2026-12-18、2026-12-18 + 100、today\n\n" +
