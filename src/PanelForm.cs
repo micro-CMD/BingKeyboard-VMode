@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
@@ -65,12 +68,11 @@ namespace BingVMode
         private const int SymCellH = 44;
 
         private static readonly string[] MenuTitles = {
-            "计算", "剪贴板", "常用语", "语音输入", "符号", "AI助手", "隔空传送", "设置", "命令"
+            "计算", "剪贴板", "常用语", "语音输入", "符号", "AI助手", "隔空传送", "设置"
         };
         private static readonly string[] MenuDescs = {
             "四则、函数、汇率、单位、日期", "最近复制的文本", "一键发送预设短语", "调用 Windows 语音输入 (Win+H)",
-            "标点、数学、货币、表情", "OpenRouter、自定义网址或豆包网页版", "在手机浏览器查看剪贴板文本", "扩展设置与常用语管理",
-            "执行 PowerShell / CMD 命令并查看输出"
+            "标点、数学、货币、表情", "OpenRouter、自定义网址或豆包网页版", "在手机浏览器查看剪贴板文本", "扩展设置与常用语管理"
         };
 
         // ----- state -----
@@ -84,6 +86,8 @@ namespace BingVMode
         private List<Candidate> _calc = new List<Candidate>();
         private List<ClipItem> _clips = new List<ClipItem>();
         private List<string> _phrases = new List<string>();
+        private int _calcCmdMode = 0; // 0=calc, 1=PowerShell, 2=CMD
+        private bool _cmdRunning = false;
         private List<Rectangle> _hits = new List<Rectangle>();
         private Point _caret;
         private int _w = 600, _h = 400;
@@ -276,6 +280,8 @@ namespace BingVMode
             else if (p == PanelPage.Calc)
             {
                 Expr = "";
+                _calcCmdMode = 0;
+                _cmdRunning = false;
                 UpdateCalc();
                 Sel = _calc.Count > 0 ? 0 : -1;
             }
@@ -362,7 +368,8 @@ namespace BingVMode
                     if (ch == '\r' || ch == '\n' || ch == '\t') break;
                     Expr += ch;
                     Sel = 0;
-                    UpdateCalc();
+                    if (_calcCmdMode == 0) UpdateCalc();
+                    else { _calc.Clear(); }
                     LayoutAndPosition();
                     Invalidate();
                     break;
@@ -402,7 +409,14 @@ namespace BingVMode
                     ActivateMenuIndex(MenuIndex);
                     break;
                 case PanelPage.Calc:
-                    if (Sel >= 0 && Sel < _calc.Count) CommitAndClose(_calc[Sel].Text);
+                    if (_calcCmdMode != 0 && !string.IsNullOrWhiteSpace(Expr))
+                    {
+                        RunCalcCommand();
+                    }
+                    else if (Sel >= 0 && Sel < _calc.Count)
+                    {
+                        CommitAndClose(_calc[Sel].Text);
+                    }
                     break;
                 case PanelPage.Clipboard:
                     if (Sel >= 0 && Sel < _clips.Count) CommitAndClose(_clips[Sel].Text);
@@ -433,7 +447,8 @@ namespace BingVMode
                 {
                     Expr = Expr.Substring(0, Expr.Length - 1);
                     Sel = 0;
-                    UpdateCalc();
+                    if (_calcCmdMode == 0) UpdateCalc();
+                    else { _calc.Clear(); }
                     LayoutAndPosition();
                     Invalidate();
                 }
@@ -537,7 +552,6 @@ namespace BingVMode
                 case 5: ClosePanel(); if (OnAi != null) OnAi(); break;
                 case 6: SetPage(PanelPage.Transfer); break;
                 case 7: ClosePanel(); if (OnOpenSettings != null) OnOpenSettings(); break;
-                case 8: ClosePanel(); if (OnCommand != null) OnCommand(); break;
             }
         }
 
@@ -575,7 +589,19 @@ namespace BingVMode
                     ActivateMenuIndex(idx);
                     break;
                 case PanelPage.Calc:
-                    if (idx < _calc.Count) { Sel = idx; CommitAndClose(_calc[idx].Text); }
+                    if (idx == 0)
+                    {
+                        _calcCmdMode = (_calcCmdMode == 1) ? 0 : 1;
+                        if (_calcCmdMode == 0) UpdateCalc(); else { _calc.Clear(); Sel = -1; }
+                        LayoutAndPosition(); Invalidate();
+                    }
+                    else if (idx == 1)
+                    {
+                        _calcCmdMode = (_calcCmdMode == 2) ? 0 : 2;
+                        if (_calcCmdMode == 0) UpdateCalc(); else { _calc.Clear(); Sel = -1; }
+                        LayoutAndPosition(); Invalidate();
+                    }
+                    else { int ci = idx - 2; if (ci >= 0 && ci < _calc.Count) { Sel = ci; CommitAndClose(_calc[ci].Text); } }
                     break;
                 case PanelPage.Clipboard:
                     if (idx < _clips.Count) { Sel = idx; CommitAndClose(_clips[idx].Text); }
@@ -621,7 +647,11 @@ namespace BingVMode
                 case PanelPage.Calc:
                     {
                         w = 590;
-                        int listTop = Pad + HeaderH + 10 + 46 + 10;
+                        int optTop = Pad + HeaderH + 10 + 46 + 8;
+                        // two option hit rects: PowerShell / CMD
+                        _hits.Add(new Rectangle(Pad, optTop, 110, 24));      // hit 0 = PowerShell
+                        _hits.Add(new Rectangle(Pad + 118, optTop, 70, 24)); // hit 1 = CMD
+                        int listTop = optTop + 24 + 8;
                         if (_calc.Count == 0)
                         {
                             h = listTop + 26 + 6 * 27 + 10 + 22 + Pad;
@@ -830,16 +860,19 @@ namespace BingVMode
                     g.FillRectangle(b, Math.Min(box.Right - 18, box.X + 14 + vw + 2), box.Y + 12, 2, box.Height - 24);
             }
 
-            int listTop = box.Bottom + 10;
+            // command mode options below input
+            int optTop = box.Bottom + 8;
+            DrawCalcOption(g, new Rectangle(Pad, optTop, 110, 24), "PowerShell", _calcCmdMode == 1);
+            DrawCalcOption(g, new Rectangle(Pad + 118, optTop, 70, 24), "CMD", _calcCmdMode == 2);
+
+            int listTop = optTop + 24 + 8;
             if (_calc.Count == 0)
             {
-                Rectangle lr = new Rectangle(Pad + 2, listTop, w - Pad * 2, 20);
-                // No function hint label.
                 string[,] ex = {
                     {"12+3*4", "24"}, {"100usd to cny", "720.00 CNY"}, {"1m to cm", "100 cm"},
                     {"sqrt(16) + 2^3", "12"}, {"2026-12-31 - 2026-12-18", "13 天"}, {"sin(30) + log(100)", "2.5"}
                 };
-                int y = listTop + 26;
+                int y = listTop + 4;
                 for (int i = 0; i < ex.GetLength(0); i++)
                 {
                     Rectangle a = new Rectangle(Pad + 2, y, w - Pad * 2, 26);
@@ -852,10 +885,10 @@ namespace BingVMode
             }
             else
             {
-                for (int i = 0; i < _calc.Count && i < _hits.Count; i++)
+                for (int i = 0; i < _calc.Count && (i + 2) < _hits.Count; i++)
                 {
                     Candidate c = _calc[i];
-                    Rectangle r = _hits[i];
+                    Rectangle r = _hits[i + 2]; // +2 for option hits
                     bool selected = i == Sel;
                     if (selected) FillRound(g, r, CSelectFill, 8);
                     Rectangle badge = new Rectangle(r.X + 8, r.Y + (r.Height - 22) / 2, 22, 22);
@@ -873,6 +906,8 @@ namespace BingVMode
                     Rectangle mr = new Rectangle(x, r.Y, r.Width - 48 - rightReserve, r.Height);
                     Color mc = selected ? CSelectText : CText;
                     if (!selected && c.Kind == "result") mc = SystemColors.HotTrack;
+                    if (!selected && c.Kind == "cmdout") mc = CText;
+                    if (!selected && c.Kind == "cmderr") mc = Color.FromArgb(255, 190, 120);
                     Txt(g, c.Text, mf, mc, mr, FLeft);
                     if (subW > 0)
                     {
@@ -881,11 +916,121 @@ namespace BingVMode
                     }
                 }
             }
-            string hint = (Page == PanelPage.Calc && _calc.Count > 0)
-                ? "↑↓ 选择   Enter 输入   Backspace 删除   Esc 返回菜单"
-                : "输入以继续   Backspace 返回   Esc 返回菜单";
+            string hint;
+            if (_calcCmdMode != 0)
+                hint = _cmdRunning ? "命令执行中..." : "输入命令   Enter 执行   点击选项切换 PowerShell/CMD   Esc 返回";
+            else
+                hint = (_calc.Count > 0)
+                    ? "↑↓ 选择   Enter 输入   选 PowerShell/CMD 可执行命令   Esc 返回"
+                    : "输入算式/命令   选 PowerShell/CMD 执行命令   Esc 返回菜单";
             Rectangle foot = new Rectangle(Pad, h - Pad - 22, w - Pad * 2, 22);
             Txt(g, hint, fSub, CMuted, foot, FLeft);
+        }
+
+        private void DrawCalcOption(Graphics g, Rectangle r, string text, bool selected)
+        {
+            Color fill = selected ? CSelectFill : Color.FromArgb(52, 52, 56);
+            Color border = selected ? CSelectFill : CBorder;
+            FillRound(g, r, fill, 6);
+            StrokeRound(g, r, border, 6, 1f);
+            Rectangle dot = new Rectangle(r.X + 8, r.Y + (r.Height - 10) / 2, 10, 10);
+            g.DrawEllipse(new Pen(selected ? CSelectText : CMuted, 1.2f), dot);
+            if (selected)
+            {
+                using (SolidBrush b = new SolidBrush(CSelectText))
+                    g.FillEllipse(b, dot.X + 2, dot.Y + 2, dot.Width - 4, dot.Height - 4);
+            }
+            Rectangle tr = new Rectangle(r.X + 24, r.Y, r.Width - 28, r.Height);
+            Txt(g, text, fSub, selected ? CSelectText : CText, tr, FLeft);
+        }
+
+        private void RunCalcCommand()
+        {
+            if (_cmdRunning) return;
+            string cmd = (Expr ?? "").Trim();
+            if (cmd.Length == 0) return;
+            bool ps = _calcCmdMode == 1;
+            _cmdRunning = true;
+            _calc.Clear();
+            _calc.Add(new Candidate((ps ? "PS> " : "CMD> ") + OneLine(cmd, 120), "", "cmdout"));
+            Sel = -1;
+            LayoutAndPosition();
+            Invalidate();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                int exitCode = -1;
+                List<Candidate> lines = new List<Candidate>();
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo();
+                    if (ps)
+                    {
+                        psi.FileName = "powershell.exe";
+                        psi.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -Command \"" + cmd.Replace("\"", "\\\"") + "\"";
+                    }
+                    else
+                    {
+                        psi.FileName = "cmd.exe";
+                        psi.Arguments = "/c " + cmd;
+                    }
+                    psi.UseShellExecute = false;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    psi.CreateNoWindow = true;
+                    Encoding enc = Encoding.Default;
+                    try { enc = Encoding.GetEncoding(936); } catch { }
+                    psi.StandardOutputEncoding = enc;
+                    psi.StandardErrorEncoding = enc;
+                    psi.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    using (Process p = Process.Start(psi))
+                    {
+                        string stdout = p.StandardOutput.ReadToEnd();
+                        string stderr = p.StandardError.ReadToEnd();
+                        p.WaitForExit();
+                        exitCode = p.ExitCode;
+                        AddCmdLines(lines, stdout, "cmdout");
+                        AddCmdLines(lines, stderr, "cmderr");
+                    }
+                }
+                catch (Exception ex) { err = ex.Message; }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        _cmdRunning = false;
+                        if (IsDisposed) return;
+                        if (err != null) _calc.Add(new Candidate("[错误] " + err, "", "cmderr"));
+                        else
+                        {
+                            foreach (Candidate c in lines) _calc.Add(c);
+                            _calc.Add(new Candidate("[退出码 " + exitCode + "]", "", "cmdsub"));
+                        }
+                        Sel = _calc.Count > 0 ? 0 : -1;
+                        LayoutAndPosition();
+                        Invalidate();
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private static void AddCmdLines(List<Candidate> list, string text, string kind)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            int max = 30;
+            int added = 0;
+            for (int i = 0; i < lines.Length && added < max; i++)
+            {
+                string line = lines[i];
+                if (line.Length == 0 && i == lines.Length - 1) continue;
+                if (line.Length > 200) line = line.Substring(0, 200) + "…";
+                list.Add(new Candidate(line, "", kind));
+                added++;
+            }
+            if (lines.Length > max) list.Add(new Candidate("… 输出已截断", "", "cmdsub"));
         }
 
         private static string OneLine(string s, int maxLen)
