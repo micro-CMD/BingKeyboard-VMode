@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace BingVMode
@@ -248,19 +249,12 @@ namespace BingVMode
         public const long InjectMagic = 0x564D4F44; // "VMOD"
         public static bool AcceptInjected = false;
 
-        private NotifyIcon _tray;
-        private ContextMenuStrip _menu;
-        private ToolStripMenuItem _miEnabled;
-        private ToolStripMenuItem _miAuto;
-        private PanelForm _panel;
-        private SettingsForm _settings;
-        private AiForm _ai;
-        private CmdForm _cmd;
+        private UiBridge _ui;
         private LowLevelHook _hook;
         private ClipboardListenerForm _clipForm;
         private System.Windows.Forms.Timer _timer;
-        private Icon _icon;
-        private Bitmap _iconBitmap;
+        private bool _panelOpen = false;
+        private Rectangle _panelBounds = Rectangle.Empty;
         private string _lastClipboardText = null;
         private bool _wasMouseDown = false;
         private IntPtr _target = IntPtr.Zero;
@@ -294,20 +288,7 @@ namespace BingVMode
             try { _lastClipboardText = ClipboardStore.GetTextSafe(); } catch { }
             TransferServer.CurrentText = _lastClipboardText ?? "";
 
-            _panel = new PanelForm();
-            _panel.OnCommit = CommitText;
-            _panel.OnToast = ShowBalloon;
-            _panel.OnCopy = CopyToClipboard;
-            _panel.OnOpenSettings = OpenSettings;
-            _panel.OnVoice = OpenVoiceTyping;
-            _panel.OnSymbols = OpenSystemSymbols;
-            _panel.OnAi = OpenAiAssistant;
-            _panel.OnCommand = OpenCommandWindow;
-
-            // No notification-area (tray) icon: the extension stays invisible in the tray.
-            // Settings are reachable from the V panel (8) or the Start Menu shortcut.
-            // BuildTray();
-
+            // Flutter UI process (VModeUi.exe) renders every window; the host stays headless.
             OpenSettingsMessage = Native.RegisterWindowMessage("BingVModeOpenSettingsMessage");
             _clipForm = new ClipboardListenerForm(this);
             _clipForm.Show();
@@ -338,11 +319,438 @@ namespace BingVMode
             _timer.Start();
 
             Log.Write("Host started. pid=" + Process.GetCurrentProcess().Id + " exe=" + AppPaths.ExePath);
+            _ui = new UiBridge(this);
+            _ui.Start();
             if (_settingsOnly)
             {
-                OpenSettings();
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    // Wait for the Flutter UI to connect, then ask it to show settings.
+                    for (int i = 0; i < 200; i++)
+                    {
+                        if (_ui.Connected) break;
+                        Thread.Sleep(100);
+                    }
+                    OpenSettings();
+                });
             }
             // No startup balloon (no function hints).
+        }
+
+        // ----- bridge helpers -----
+
+        private void SendEv(string ev, Dictionary<string, object> extra)
+        {
+            if (_ui == null) return;
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["ev"] = ev;
+            if (extra != null) { foreach (KeyValuePair<string, object> kv in extra) d[kv.Key] = kv.Value; }
+            _ui.Send(d);
+        }
+
+        public void OnUiDisconnected()
+        {
+            _panelOpen = false;
+            _panelBounds = Rectangle.Empty;
+        }
+
+        public void OnPanelClosedFromUi()
+        {
+            _panelOpen = false;
+            _panelBounds = Rectangle.Empty;
+        }
+
+        public void OnPanelBounds(int x, int y, int w, int h, bool visible)
+        {
+            _panelOpen = visible;
+            if (visible) _panelBounds = new Rectangle(x, y, w, h);
+            else _panelBounds = Rectangle.Empty;
+        }
+
+        public void CommitFromUi(string text)
+        {
+            CommitText(text);
+        }
+
+        public List<Candidate> Eval(string expr)
+        {
+            return Engine.Evaluate(expr ?? "", AppConfig.Current);
+        }
+
+        public Dictionary<string, object> RunCommandForUi(int mode, string cmdline)
+        {
+            string err = null;
+            int exitCode = -1;
+            List<Dictionary<string, object>> lines = new List<Dictionary<string, object>>();
+            try
+            {
+                string cmd = (cmdline ?? "").Trim();
+                bool ps = mode == 1;
+                ProcessStartInfo psi = new ProcessStartInfo();
+                if (ps)
+                {
+                    psi.FileName = "powershell.exe";
+                    psi.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -Command \"" + cmd.Replace("\"", "\\\"") + "\"";
+                }
+                else
+                {
+                    psi.FileName = "cmd.exe";
+                    psi.Arguments = "/c " + cmd;
+                }
+                psi.UseShellExecute = false;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.CreateNoWindow = true;
+                Encoding enc = Encoding.Default;
+                try { enc = Encoding.GetEncoding(936); } catch { }
+                psi.StandardOutputEncoding = enc;
+                psi.StandardErrorEncoding = enc;
+                psi.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                using (Process p = Process.Start(psi))
+                {
+                    string stdout = p.StandardOutput.ReadToEnd();
+                    string stderr = p.StandardError.ReadToEnd();
+                    p.WaitForExit();
+                    exitCode = p.ExitCode;
+                    AddCmdLinesForUi(lines, stdout, "cmdout");
+                    AddCmdLinesForUi(lines, stderr, "cmderr");
+                }
+            }
+            catch (Exception ex) { err = ex.Message; }
+            Dictionary<string, object> data = new Dictionary<string, object>();
+            data["lines"] = lines;
+            data["exit"] = exitCode;
+            data["error"] = err;
+            return data;
+        }
+
+        private static void AddCmdLinesForUi(List<Dictionary<string, object>> list, string text, string kind)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            int max = 2000;
+            int added = 0;
+            for (int i = 0; i < lines.Length && added < max; i++)
+            {
+                string line = lines[i];
+                if (line.Length == 0 && i == lines.Length - 1) continue;
+                if (line.Length > 500) line = line.Substring(0, 500) + "…";
+                Dictionary<string, object> it = new Dictionary<string, object>();
+                it["t"] = line;
+                it["k"] = kind;
+                list.Add(it);
+                added++;
+            }
+        }
+
+        public List<ClipItem> ClipboardForUi()
+        {
+            try
+            {
+                ClipboardStore.Load();
+                try { WindowsClipboardImporter.ImportAll(); } catch { }
+                string cur = ClipboardStore.GetTextSafe();
+                if (!string.IsNullOrEmpty(cur)) ClipboardStore.Add(cur);
+            }
+            catch { }
+            return new List<ClipItem>(ClipboardStore.Items);
+        }
+
+        public List<ClipItem> ClipboardRemoveForUi(int index)
+        {
+            ClipboardStore.RemoveAt(index);
+            return new List<ClipItem>(ClipboardStore.Items);
+        }
+
+        public string TransferUrlForUi()
+        {
+            TransferServer.CurrentText = ClipboardStore.GetTextSafe();
+            return TransferServer.Start();
+        }
+
+        public string TransferTextForUi()
+        {
+            try { return ClipboardStore.GetTextSafe() ?? ""; } catch { return ""; }
+        }
+
+        public bool CopyTextForUi(string text)
+        {
+            return CopyToClipboard(text ?? "");
+        }
+
+        public Dictionary<string, object> GetSettingsForUi()
+        {
+            Config c = AppConfig.Current;
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["enabled"] = c.Enabled;
+            d["autoStart"] = AutoStartManager.IsEnabled();
+            d["showRmb"] = c.ShowRmb;
+            d["showExpr"] = c.ShowExpr;
+            Dictionary<string, object> rates = new Dictionary<string, object>();
+            foreach (KeyValuePair<string, double> kv in c.Rates) rates[kv.Key] = kv.Value;
+            d["rates"] = rates;
+            d["phrases"] = new List<string>(c.Phrases);
+            d["dataDir"] = AppPaths.DataDir;
+            return d;
+        }
+
+        public void SaveSettingsForUi(Dictionary<string, object> d)
+        {
+            Config c = AppConfig.Current;
+            c.Enabled = GetBool(d, "enabled");
+            c.AutoStart = GetBool(d, "autoStart");
+            c.ShowRmb = GetBool(d, "showRmb");
+            c.ShowExpr = GetBool(d, "showExpr");
+            Dictionary<string, double> rates = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            rates["CNY"] = 1.0;
+            object rv;
+            if (d.TryGetValue("rates", out rv) && rv is Dictionary<string, object>)
+            {
+                foreach (KeyValuePair<string, object> kv in (Dictionary<string, object>)rv)
+                {
+                    string code = (kv.Key ?? "").Trim().ToUpperInvariant();
+                    double v;
+                    if (code.Length == 0) continue;
+                    try { v = Convert.ToDouble(kv.Value); } catch { continue; }
+                    if (v <= 0) continue;
+                    rates[code] = v;
+                }
+            }
+            c.Rates = rates;
+            List<string> phrases = new List<string>();
+            object pv;
+            if (d.TryGetValue("phrases", out pv) && pv is object[])
+            {
+                foreach (object o in (object[])pv)
+                {
+                    string p = (o == null ? "" : o.ToString()).Trim();
+                    if (p.Length > 0) phrases.Add(p);
+                }
+            }
+            c.Phrases = phrases;
+            AppConfig.Save();
+            AutoStartManager.SetEnabled(c.AutoStart);
+            Log.Write("Settings saved (UI): Enabled=" + c.Enabled + " AutoStart=" + c.AutoStart + " rates=" + c.Rates.Count + " phrases=" + c.Phrases.Count);
+        }
+
+        private static bool GetBool(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v != null)
+            {
+                try { return Convert.ToBoolean(v); } catch { }
+            }
+            return false;
+        }
+
+        private static string GetStr(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v != null) return v.ToString();
+            return "";
+        }
+
+        public Dictionary<string, object> GetAiConfigForUi()
+        {
+            AiSettings a = AppConfig.Current.Ai ?? new AiSettings();
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["provider"] = a.Provider ?? "openrouter";
+            d["openRouterKey"] = a.OpenRouterKey ?? "";
+            d["openRouterModel"] = a.OpenRouterModel ?? "openai/gpt-4o-mini";
+            d["customUrl"] = a.CustomUrl ?? "";
+            d["customKey"] = a.CustomKey ?? "";
+            d["customModel"] = a.CustomModel ?? "gpt-4o-mini";
+            return d;
+        }
+
+        public void SaveAiConfigForUi(Dictionary<string, object> d)
+        {
+            Config c = AppConfig.Current;
+            AiSettings a = c.Ai ?? (c.Ai = new AiSettings());
+            a.Provider = GetStr(d, "provider");
+            a.OpenRouterKey = GetStr(d, "openRouterKey");
+            a.OpenRouterModel = GetStr(d, "openRouterModel");
+            a.CustomUrl = GetStr(d, "customUrl");
+            a.CustomKey = GetStr(d, "customKey");
+            a.CustomModel = GetStr(d, "customModel");
+            AppConfig.Save();
+        }
+
+        private const string AiSystemPrompt = "你是 Bing 输入法 V 模式里的 AI 助手。回答简洁准确，默认使用简体中文，代码用纯文本格式。";
+
+        public string AiAskForUi(string provider, string messagesJson)
+        {
+            AiSettings a = AppConfig.Current.Ai ?? new AiSettings();
+            string endpoint, key, model;
+            if (provider == "custom")
+            {
+                endpoint = AiClient.ResolveEndpoint(a.CustomUrl);
+                key = a.CustomKey ?? "";
+                model = a.CustomModel ?? "";
+            }
+            else
+            {
+                endpoint = AiClient.ResolveEndpoint(AiClient.OpenRouterBaseUrl);
+                key = a.OpenRouterKey ?? "";
+                model = a.OpenRouterModel ?? "";
+            }
+            List<AiMessage> messages = new List<AiMessage>();
+            messages.Add(new AiMessage("system", AiSystemPrompt));
+            try
+            {
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                object[] arr = js.DeserializeObject(messagesJson) as object[];
+                if (arr != null)
+                {
+                    foreach (object o in arr)
+                    {
+                        Dictionary<string, object> m = o as Dictionary<string, object>;
+                        if (m == null) continue;
+                        string role = GetStr(m, "role");
+                        string content = GetStr(m, "content");
+                        if (role.Length > 0) messages.Add(new AiMessage(role, content));
+                    }
+                }
+            }
+            catch { }
+            return AiClient.Ask(endpoint, key, model, messages, 90000);
+        }
+
+        public void ActionFromUi(string name, string arg)
+        {
+            switch (name)
+            {
+                case "voice": OpenVoiceTyping(); break;
+                case "symbols": OpenSystemSymbols(); break;
+                case "openDataDir": try { Process.Start("explorer.exe", AppPaths.DataDir); } catch { } break;
+                case "openUrl": try { ProcessStartInfo psi = new ProcessStartInfo(arg ?? ""); psi.UseShellExecute = true; Process.Start(psi); } catch { } break;
+                case "exitApp": PostToUi(delegate { ExitApp(); }); break;
+                default: Log.Write("ActionFromUi: unknown " + name); break;
+            }
+        }
+
+        public void PostToUi(Action action)
+        {
+            try
+            {
+                if (_clipForm != null && _clipForm.IsHandleCreated)
+                {
+                    _clipForm.BeginInvoke(action);
+                    return;
+                }
+            }
+            catch { }
+            try { action(); } catch { }
+        }
+
+        private void SendKeyToUi(int vk, char ch, bool shift)
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["vk"] = vk;
+            d["ch"] = ch == '\0' ? "" : ch.ToString();
+            d["shift"] = shift;
+            SendEv("key", d);
+        }
+
+        private void OpenPanelFromHost(IntPtr fg)
+        {
+            _target = fg;
+            _wasMouseDown = Native.IsKeyDown(0x01) || Native.IsKeyDown(0x02);
+            _panelOpen = true;
+            _panelBounds = Rectangle.Empty;
+            try { if (_ui != null) _ui.EnsureUi(); } catch { }
+            Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            // Anchor at the text caret of the target window.
+            Point anchor = GetCaretAnchorForHost();
+            wa = Screen.FromPoint(anchor).WorkingArea;
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["ax"] = anchor.X;
+            d["ay"] = anchor.Y;
+            d["wl"] = wa.Left;
+            d["wt"] = wa.Top;
+            d["wr"] = wa.Right;
+            d["wb"] = wa.Bottom;
+            SendEv("panel.open", d);
+        }
+
+        private void ClosePanelFromHost(bool notifyUi)
+        {
+            if (!_panelOpen) return;
+            _panelOpen = false;
+            _panelBounds = Rectangle.Empty;
+            if (notifyUi) SendEv("panel.close", null);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize;
+            public uint flags;
+            public IntPtr hwndActive;
+            public IntPtr hwndFocus;
+            public IntPtr hwndCapture;
+            public IntPtr hwndMenuOwner;
+            public IntPtr hwndMoveSize;
+            public IntPtr hwndCaret;
+            public RECT rcCaret;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X, Y; }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+        [DllImport("user32.dll")]
+        private static extern bool GetCaretPos(out POINT lpPoint);
+        [DllImport("user32.dll")]
+        private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+
+        // Caret anchor of the foreground window (same Win32 approach as the original panel).
+        private Point GetCaretAnchorForHost()
+        {
+            try
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                if (fg != IntPtr.Zero)
+                {
+                    uint pid;
+                    uint fgThread = Native.GetWindowThreadProcessId(fg, out pid);
+                    uint myThread = Native.GetCurrentThreadId();
+                    if (fgThread != 0)
+                    {
+                        bool attached = false;
+                        if (fgThread != myThread) attached = Native.AttachThreadInput(myThread, fgThread, true);
+                        try
+                        {
+                            GUITHREADINFO gti = new GUITHREADINFO();
+                            gti.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+                            if (GetGUIThreadInfo(fgThread, ref gti) && gti.hwndCaret != IntPtr.Zero)
+                            {
+                                POINT pt;
+                                if (GetCaretPos(out pt))
+                                {
+                                    IntPtr hwnd = gti.hwndFocus != IntPtr.Zero ? gti.hwndFocus : gti.hwndCaret;
+                                    POINT sp = pt;
+                                    if (ClientToScreen(hwnd, ref sp))
+                                    {
+                                        if (sp.X > -10000 && sp.Y > -10000 && sp.X < 20000 && sp.Y < 20000)
+                                            return new Point(sp.X, sp.Y + 20);
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            if (attached) Native.AttachThreadInput(myThread, fgThread, false);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return Cursor.Position;
         }
 
         private static Icon CreateTrayIcon(out Bitmap bmp)
@@ -375,41 +783,6 @@ namespace BingVMode
             return Icon.FromHandle(h);
         }
 
-        private void BuildTray()
-        {
-            _icon = CreateTrayIcon(out _iconBitmap);
-            _menu = new ContextMenuStrip();
-            ToolStripMenuItem miSettings = new ToolStripMenuItem("打开 V 模式设置");
-            miSettings.Font = new Font(miSettings.Font, FontStyle.Bold);
-            miSettings.Click += delegate { OpenSettings(); };
-            _menu.Items.Add(miSettings);
-            _miEnabled = new ToolStripMenuItem("启用 V 模式");
-            _miEnabled.Click += delegate { ToggleEnabled(); };
-            _menu.Items.Add(_miEnabled);
-            _miAuto = new ToolStripMenuItem("开机自动启动");
-            _miAuto.Click += delegate { ToggleAutoStart(); };
-            _menu.Items.Add(_miAuto);
-            _menu.Items.Add(new ToolStripSeparator());
-            ToolStripMenuItem miHelp = new ToolStripMenuItem("帮助 / 功能说明");
-            miHelp.Click += delegate { ShowHelp(); };
-            _menu.Items.Add(miHelp);
-            ToolStripMenuItem miExit = new ToolStripMenuItem("退出");
-            miExit.Click += delegate { ExitApp(); };
-            _menu.Items.Add(miExit);
-            _menu.Opening += delegate
-            {
-                _miEnabled.Checked = AppConfig.Current.Enabled;
-                _miAuto.Checked = AutoStartManager.IsEnabled();
-            };
-
-            _tray = new NotifyIcon();
-            _tray.Icon = _icon;
-            _tray.Text = "Bing V 模式";
-            _tray.ContextMenuStrip = _menu;
-            _tray.Visible = true;
-            _tray.DoubleClick += delegate { OpenSettings(); };
-        }
-
         public void ShowBalloon(string text)
         {
             // "No function hints" mode: keep message in log only (no tray balloon popups).
@@ -420,7 +793,7 @@ namespace BingVMode
         {
             AppConfig.Current.Enabled = !AppConfig.Current.Enabled;
             AppConfig.Save();
-            if (!AppConfig.Current.Enabled) _panel.ClosePanel();
+            if (!AppConfig.Current.Enabled) ClosePanelFromHost(true);
             ShowBalloon(AppConfig.Current.Enabled ? "V 模式已启用。" : "V 模式已暂停（输入 v 交还 Bing 原生处理）。");
         }
 
@@ -437,25 +810,14 @@ namespace BingVMode
         {
             try
             {
-                if (_panel.IsOpen) _panel.ClosePanel();
-                if (_settings != null && !_settings.IsDisposed)
+                // The Flutter UI hosts the panel and the windows in one process; switching to the
+                // settings window replaces the panel directly, so just drop the host-side panel state.
+                ClosePanelFromHost(false);
+                if (_ui != null)
                 {
-                    Native.ShowWindow(_settings.Handle, 5 /* SW_SHOW */);
-                    _settings.Activate();
-                    _settings.BringToFront();
-                    Native.SetForegroundWindow(_settings.Handle);
-                    return;
+                    _ui.EnsureUi();
+                    SendEv("settings.open", null);
                 }
-                _settings = new SettingsForm();
-                _settings.OnExit = ExitApp;
-                _settings.FormClosed += delegate { _settings = null; };
-                _settings.Show();
-                // A hidden startup info (e.g. launched by a background launcher) can make the first
-                // ShowWindow call display nothing; force the window visible explicitly.
-                Native.ShowWindow(_settings.Handle, 5 /* SW_SHOW */);
-                _settings.Activate();
-                _settings.BringToFront();
-                Native.SetForegroundWindow(_settings.Handle);
             }
             catch (Exception ex) { Log.Write("OpenSettings: " + ex.Message); }
         }
@@ -478,14 +840,10 @@ namespace BingVMode
 
         private void ExitApp()
         {
-            try { _panel.ClosePanel(); } catch { }
-            try { if (_settings != null && !_settings.IsDisposed) _settings.Close(); } catch { }
-            try { if (_ai != null && !_ai.IsDisposed) _ai.Close(); } catch { }
-            try { if (_cmd != null && !_cmd.IsDisposed) _cmd.Close(); } catch { }
+            try { if (_ui != null) _ui.Stop(); } catch { }
             try { _timer.Stop(); } catch { }
             try { if (_hook != null) _hook.Dispose(); } catch { }
             try { if (_clipForm != null) _clipForm.Close(); } catch { }
-            try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
             ExitThread();
         }
 
@@ -513,7 +871,7 @@ namespace BingVMode
                 _suppressClipboard = false;
             }
             bool down = Native.IsKeyDown(0x01) || Native.IsKeyDown(0x02);
-            if (!_panel.IsOpen)
+            if (!_panelOpen)
             {
                 // A mouse click (e.g. picking a candidate or moving the caret) ends any composition.
                 if (down && !_wasMouseDown) { _compLen = 0; _compFg = IntPtr.Zero; }
@@ -524,13 +882,13 @@ namespace BingVMode
             {
                 IntPtr nf = Native.GetForegroundWindow();
                 Log.Write("Panel closed: foreground changed 0x" + _target.ToInt64().ToString("X") + " " + ClassOf(_target) + " -> 0x" + nf.ToInt64().ToString("X") + " " + ClassOf(nf));
-                _panel.ClosePanel();
+                ClosePanelFromHost(true);
                 return;
             }
-            if (down && !_wasMouseDown && !_panel.Bounds.Contains(Cursor.Position))
+            if (down && !_wasMouseDown && !_panelBounds.IsEmpty && !_panelBounds.Contains(Cursor.Position))
             {
                 Log.Write("Panel closed: mouse click outside");
-                _panel.ClosePanel();
+                ClosePanelFromHost(true);
             }
             _wasMouseDown = down;
         }
@@ -573,7 +931,7 @@ namespace BingVMode
                 _lastClipboardText = t;
                 TransferServer.CurrentText = t;
                 ClipboardStore.Add(t);
-                _panel.OnClipboardChanged(t);
+                SendEv("clipboard.changed", null);
                 Log.Write("Clipboard updated len=" + t.Length);
             }
             catch (Exception ex) { Log.Write("OnClipboardUpdated: " + ex.Message); }
@@ -587,10 +945,10 @@ namespace BingVMode
             {
                 // A lone Shift press/release is used to switch IME language mode; close the V panel
                 // so it doesn't linger after the language switch (WeType-like behavior).
-                if ((vk == 0x10 || vk == 0xA0 || vk == 0xA1) && _shiftOnlyDown && _panel.Visible)
+                if ((vk == 0x10 || vk == 0xA0 || vk == 0xA1) && _shiftOnlyDown && _panelOpen)
                 {
                     Log.Write("Lone Shift released -> close panel (IME language toggle)");
-                    _panel.ClosePanel();
+                    ClosePanelFromHost(true);
                 }
                 if (vk == 0x10 || vk == 0xA0 || vk == 0xA1)
                 {
@@ -619,7 +977,7 @@ namespace BingVMode
                 _shiftOnlyDown = false;
             }
 
-            if (!_panel.IsOpen)
+            if (!_panelOpen)
             {
                 if (vk == 0x56 && !ctrl && !alt && !win && !shift && _compLen == 0) // leading 'v' only
                 {
@@ -638,7 +996,7 @@ namespace BingVMode
                             _target = fg;
                             _wasMouseDown = Native.IsKeyDown(0x01) || Native.IsKeyDown(0x02);
                             Log.Write("Trigger V: hwnd=0x" + fg.ToInt64().ToString("X") + " " + ImeWatcher.RawInfo);
-                            _panel.OpenMenu(fg, "v");
+                            OpenPanelFromHost(fg);
                             return true;
                         }
                         Log.Write("V not triggered: IME is not Bing. fg=0x" + fg.ToInt64().ToString("X") + " " + ClassOf(fg) + " " + ImeWatcher.RawInfo);
@@ -663,22 +1021,22 @@ namespace BingVMode
             if (fg != _target)
             {
                 Log.Write("Panel closed by key: foreground changed 0x" + _target.ToInt64().ToString("X") + " " + ClassOf(_target) + " -> 0x" + fg.ToInt64().ToString("X") + " " + ClassOf(fg));
-                _panel.ClosePanel();
+                ClosePanelFromHost(true);
                 return false;
             }
             if (vk == 0x5B || vk == 0x5C || vk == 0x5D) // Win / Apps
             {
-                _panel.ClosePanel();
+                ClosePanelFromHost(true);
                 return false;
             }
             if (vk == 0x12 || vk == 0xA4 || vk == 0xA5) // Alt
             {
-                _panel.ClosePanel();
+                ClosePanelFromHost(true);
                 return false;
             }
             if (ctrl || win || alt)
             {
-                _panel.ClosePanel();
+                ClosePanelFromHost(true);
                 return false;
             }
             // Let modifier and lock keys reach the system so their state (and ToUnicodeEx) stays correct.
@@ -692,34 +1050,26 @@ namespace BingVMode
 
             switch (vk)
             {
-                case 0x1B: _panel.Escape(); return true;                 // Esc
-                case 0x08: _panel.Backspace(); return true;              // Backspace
-                case 0x0D: _panel.EnterCommit(); return true;            // Enter
-                case 0x26: _panel.MoveSelection(0, -1); return true;     // Up
-                case 0x28: _panel.MoveSelection(0, 1); return true;      // Down
-                case 0x25: _panel.MoveSelection(-1, 0); return true;     // Left
-                case 0x27: _panel.MoveSelection(1, 0); return true;      // Right
-                case 0x09: _panel.TabSymbols(shift ? -1 : 1); return true; // Tab
-                case 0x2E: _panel.DeleteSelected(); return true;         // Delete
-                case 0x20:                                               // Space
-                    if (_panel.Page == PanelPage.Calc) _panel.HandleChar(' ');
-                    else _panel.EnterCommit();
+                case 0x1B: case 0x08: case 0x0D: // Esc / Backspace / Enter
+                case 0x26: case 0x28: case 0x25: case 0x27: // arrows
+                case 0x09: case 0x2E: case 0x20: // Tab / Delete / Space
+                    SendKeyToUi(vk, '\0', shift);
                     return true;
                 case 0x2D: // Insert
                 case 0x24: case 0x23: case 0x21: case 0x22: // Home/End/PgUp/PgDn
-                    _panel.ClosePanel();
+                    ClosePanelFromHost(true);
                     return false;
             }
             if (vk >= 0x70 && vk <= 0x87) // F1-F24
             {
-                _panel.ClosePanel();
+                ClosePanelFromHost(true);
                 return false;
             }
 
             char ch = VkToChar(vk, scan, shift);
             if (ch == '\0') return true; // swallow unknown while panel open (e.g. CapsLock)
             if (ch == '\r' || ch == '\n' || ch == '\t') return true;
-            _panel.HandleChar(ch);
+            SendKeyToUi(vk, ch, shift);
             return true;
         }
 
@@ -960,44 +1310,6 @@ namespace BingVMode
             i.U.ki.dwFlags = up ? 0x0002u : 0u;
             i.U.ki.dwExtraInfo = (IntPtr)InjectMagic;
             return i;
-        }
-
-        private void OpenAiAssistant()
-        {
-            try
-            {
-                if (_panel.IsOpen) _panel.ClosePanel();
-                if (_ai != null && !_ai.IsDisposed)
-                {
-                    ForceForeground(_ai.Handle);
-                    return;
-                }
-                _ai = new AiForm();
-                _ai.FormClosed += delegate { _ai = null; };
-                _ai.Show();
-                ForceForeground(_ai.Handle);
-                Log.Write("AI: opened AI Q&A window");
-            }
-            catch (Exception ex) { Log.Write("OpenAiAssistant: " + ex.Message); ShowBalloon("无法打开 AI 问答：" + ex.Message); }
-        }
-
-        private void OpenCommandWindow()
-        {
-            try
-            {
-                if (_panel.IsOpen) _panel.ClosePanel();
-                if (_cmd != null && !_cmd.IsDisposed)
-                {
-                    ForceForeground(_cmd.Handle);
-                    return;
-                }
-                _cmd = new CmdForm();
-                _cmd.FormClosed += delegate { _cmd = null; };
-                _cmd.Show();
-                ForceForeground(_cmd.Handle);
-                Log.Write("CMD: opened command window");
-            }
-            catch (Exception ex) { Log.Write("OpenCommandWindow: " + ex.Message); ShowBalloon("无法打开命令窗口：" + ex.Message); }
         }
 
         // Bring a window we own to the foreground even when the keystroke that opened it

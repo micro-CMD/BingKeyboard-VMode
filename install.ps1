@@ -20,17 +20,24 @@ Write-Host '[1/5] 准备安装目录...' -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 
 Write-Host '[2/5] 停止正在运行的旧实例...' -ForegroundColor Cyan
-Get-Process -Name 'VModeHost' -ErrorAction SilentlyContinue | ForEach-Object {
+Get-Process -Name 'VModeHost','VModeUi' -ErrorAction SilentlyContinue | ForEach-Object {
     try { $_.Kill(); $_.WaitForExit(3000) | Out-Null } catch { }
 }
 Start-Sleep -Milliseconds 400
 
 Write-Host '[3/5] 复制程序文件...' -ForegroundColor Cyan
 Copy-Item -LiteralPath $srcExe -Destination $exe -Force
-# WebView2 SDK assemblies and native loader used by the embedded Doubao page.
+# Flutter UI + runtime DLLs.
 $distDir = Join-Path $root 'dist'
-Get-ChildItem -LiteralPath $distDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $installDir $_.Name) -Force
+foreach ($n in @('VModeUi.exe', 'flutter_windows.dll', 'desktop_webview_window_plugin.dll', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll')) {
+    $p = Join-Path $distDir $n
+    if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $installDir $n) -Force }
+}
+$srcData = Join-Path $distDir 'data'
+if (Test-Path -LiteralPath $srcData) {
+    $dstData = Join-Path $installDir 'data'
+    if (Test-Path -LiteralPath $dstData) { Remove-Item -LiteralPath $dstData -Recurse -Force }
+    Copy-Item -LiteralPath $srcData -Destination $dstData -Recurse -Force
 }
 $ver = (Get-Item -LiteralPath $exe).VersionInfo
 $size = (Get-Item -LiteralPath $exe).Length

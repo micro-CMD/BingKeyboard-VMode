@@ -11,3 +11,12 @@ dist/
 Thumbs.db
 .DS_Store
 desktop.ini
+
+# Flutter / Dart
+ui/.dart_tool/
+ui/build/
+ui/.idea/
+ui/.flutter-plugins-dependencies
+ui/.packages
+ui/pubspec.lock
+ui/windows/flutter/ephemeral/

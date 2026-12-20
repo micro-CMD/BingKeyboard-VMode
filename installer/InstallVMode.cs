@@ -1,10 +1,9 @@
 ﻿using System;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -37,19 +36,13 @@ namespace BingVModeInstaller
                     try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(runKey, true)) { if (k != null) k.DeleteValue(valueName, false); } } catch { }
                     TryDelete(startup);
                     TryDelete(startMenu);
-                    TryDelete(exe);
-                    foreach (string n in PayloadNames()) TryDelete(Path.Combine(dir, n));
                     TryDeleteDir(dir);
                     MessageBox.Show("Bing V 模式扩展已卸载。", "Bing V 模式", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
                 Directory.CreateDirectory(dir);
-                foreach (string n in PayloadNames())
-                {
-                    string outPath = Path.Combine(dir, n);
-                    ExtractResource(n, outPath);
-                }
+                ExtractPayload(dir);
 
                 string cmd = "\"" + exe + "\" --tray";
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(runKey))
@@ -91,48 +84,76 @@ namespace BingVModeInstaller
             }
         }
 
-        static string[] PayloadNames()
+        static void ExtractPayload(string dir)
         {
-            return new string[] {
-                "VModeHost.exe",
-                "Microsoft.Web.WebView2.Core.dll",
-                "Microsoft.Web.WebView2.WinForms.dll",
-                "WebView2Loader.dll"
-            };
+            // Preferred: single embedded payload.zip containing the full dist (exe+dlls+data/*).
+            Stream zip = GetResource("payload.zip");
+            if (zip != null)
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "BingVMode_payload_" + Guid.NewGuid().ToString("N") + ".zip");
+                try
+                {
+                    using (zip)
+                    using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                        zip.CopyTo(fs);
+                    using (ZipArchive za = ZipFile.OpenRead(tmp))
+                    {
+                        foreach (ZipArchiveEntry entry in za.Entries)
+                        {
+                            if (string.IsNullOrEmpty(entry.Name))
+                            {
+                                Directory.CreateDirectory(Path.Combine(dir, entry.FullName));
+                                continue;
+                            }
+                            string outPath = Path.Combine(dir, entry.FullName);
+                            string parent = Path.GetDirectoryName(outPath);
+                            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                            entry.ExtractToFile(outPath, true);
+                        }
+                    }
+                }
+                finally { TryDelete(tmp); }
+                return;
+            }
+
+            // Backward compat: individual embedded files.
+            foreach (string n in new string[] { "VModeHost.exe", "VModeUi.exe", "flutter_windows.dll", "desktop_webview_window_plugin.dll", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll" })
+            {
+                Stream s = GetResource(n);
+                if (s == null) continue;
+                using (s)
+                using (FileStream fs = new FileStream(Path.Combine(dir, n), FileMode.Create, FileAccess.Write, FileShare.None))
+                    s.CopyTo(fs);
+            }
         }
 
-        static void ExtractResource(string name, string outPath)
+        static Stream GetResource(string name)
         {
             Assembly asm = Assembly.GetExecutingAssembly();
             Stream s = asm.GetManifestResourceStream(name);
-            if (s == null)
+            if (s != null) return s;
+            foreach (string rn in asm.GetManifestResourceNames())
             {
-                // try with namespace prefix
-                foreach (string rn in asm.GetManifestResourceNames())
-                {
-                    if (string.Equals(rn, name, StringComparison.OrdinalIgnoreCase) || rn.EndsWith("." + name, StringComparison.OrdinalIgnoreCase))
-                    { s = asm.GetManifestResourceStream(rn); break; }
-                }
+                if (string.Equals(rn, name, StringComparison.OrdinalIgnoreCase) || rn.EndsWith("." + name, StringComparison.OrdinalIgnoreCase))
+                    return asm.GetManifestResourceStream(rn);
             }
-            if (s == null) throw new Exception("缺少内嵌文件：" + name);
-            using (s)
-            using (FileStream fs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                s.CopyTo(fs);
-            }
+            return null;
         }
 
         static void KillRunning()
         {
-            try
+            foreach (string name in new string[] { "VModeHost", "VModeUi" })
             {
-                foreach (Process p in Process.GetProcessesByName("VModeHost"))
+                try
                 {
-                    try { p.Kill(); p.WaitForExit(3000); } catch { }
-                    try { p.Dispose(); } catch { }
+                    foreach (Process p in Process.GetProcessesByName(name))
+                    {
+                        try { p.Kill(); p.WaitForExit(3000); } catch { }
+                        try { p.Dispose(); } catch { }
+                    }
                 }
+                catch { }
             }
-            catch { }
             System.Threading.Thread.Sleep(400);
         }
 
@@ -146,30 +167,28 @@ namespace BingVModeInstaller
             try
             {
                 if (!Directory.Exists(path)) return;
-                bool hasOther = false;
-                foreach (string f in Directory.GetFiles(path))
+                Directory.Delete(path, true);
+            }
+            catch
+            {
+                // Fallback: best-effort delete payload files only.
+                try
                 {
-                    string n = Path.GetFileName(f);
-                    if (IsPayload(n) || string.Equals(n, "host.log", StringComparison.OrdinalIgnoreCase)) continue;
-                    hasOther = true; break;
-                }
-                if (!hasOther)
-                {
-                    foreach (string f in Directory.GetFiles(path))
+                    foreach (string f in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
                     {
                         string n = Path.GetFileName(f);
-                        if (IsPayload(n) || string.Equals(n, "host.log", StringComparison.OrdinalIgnoreCase))
+                        if (IsPayloadName(n) || string.Equals(n, "host.log", StringComparison.OrdinalIgnoreCase) || f.IndexOf("\\data\\", StringComparison.OrdinalIgnoreCase) >= 0)
                             try { File.Delete(f); } catch { }
                     }
-                    try { Directory.Delete(path, false); } catch { }
                 }
+                catch { }
             }
-            catch { }
         }
 
-        static bool IsPayload(string name)
+        static bool IsPayloadName(string name)
         {
-            foreach (string n in PayloadNames()) if (string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) return true;
+            string[] names = { "VModeHost.exe", "VModeUi.exe", "flutter_windows.dll", "desktop_webview_window_plugin.dll", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll" };
+            foreach (string n in names) if (string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
 

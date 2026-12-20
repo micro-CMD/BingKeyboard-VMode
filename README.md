@@ -1,6 +1,6 @@
-# Bing Keyboard · V 模式扩展（微信输入法 WeType V 模式风格）
+﻿# Bing Keyboard · V 模式扩展（Flutter UI）
 
-以 **Bing Keyboard 输入法** 为主体，保留 Bing 的界面、候选与整体输入体验不变；在此之上增加一个轻量的后台常驻扩展 `VModeHost.exe`，在 **Bing 输入法中文模式** 下按 `v` 呼出一个类微信输入法 V 模式的浮动面板，提供计算、换算、剪贴板、常用语、语音、符号、AI 问答、隔空传送、设置等能力。
+以 **Bing Keyboard 输入法** 为主体，保留 Bing 的界面、候选与整体输入体验不变；在此之上增加一个轻量的后台常驻扩展 `VModeHost.exe`（键盘钩子/IME 检测/功能逻辑）+ Flutter Windows UI `VModeUi.exe`（全部界面），在 **Bing 输入法中文模式** 下按 `v` 呼出一个类微信输入法 V 模式的浮动面板，提供计算、换算、剪贴板、常用语、语音、符号、AI 问答、隔空传送、设置等能力。
 
 > 本扩展是独立外挂模块，不修改、不替换、不破解 Bing Keyboard 或微信输入法的任何文件与注册表项；退出扩展后 Bing 输入法完全不受影响。
 
@@ -10,18 +10,25 @@
 
 ```powershell
 # 在项目目录（本文件所在目录）下执行
-.\build.ps1        # 编译 dist\VModeHost.exe（使用系统自带 .NET Framework 4.x csc，无需安装任何 SDK）
+.\build.ps1        # 编译 dist\VModeHost.exe，并把已构建好的 Flutter UI 产物一并收集到 dist\
 .\install.ps1      # 按当前用户安装到 %LOCALAPPDATA%\BingKeyboardVMode 并启动（无需管理员权限）
 .\uninstall.ps1    # 卸载（加 -KeepData 可保留配置与剪贴板历史）
 ```
 
+> UI 使用 Flutter Windows 桌面端（`ui/`）。如果你修改了 UI，需要先构建 Flutter（仓库路径含中文时建议先 `subst V: ...` 映射到 ASCII 路径）：
+> ```powershell
+> $env:Path = "C:\Tools\flutter\bin;$env:Path"
+> Set-Location V:\ui
+> flutter build windows --release
+> ```
+> 然后回到仓库根目录执行 `.\build.ps1`，把 `VModeUi.exe` / `flutter_windows.dll` / `desktop_webview_window_plugin.dll` / `data\` 收集到 `dist\`。
+
 安装脚本会：
 
-1. 把 `dist\VModeHost.exe` 复制到 `%LOCALAPPDATA%\BingKeyboardVMode\VModeHost.exe`；
+1. 把 `dist\VModeHost.exe`、`VModeUi.exe`、Flutter 运行库和 `data\` 复制到 `%LOCALAPPDATA%\BingKeyboardVMode\`；
 2. 写入开机自启 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 值 `BingKeyboardVMode` = `"<安装路径>\VModeHost.exe" --tray`；
 3. 在开始菜单创建 `Bing V 模式设置` 快捷方式（等价于 `VModeHost.exe --settings`）；
 4. 启动后台常驻进程并打印安装结果。
-
 **验证环境**：Windows 11（build 26300），Bing Keyboard 1.0.0.20590（x64）。
 
 ---
@@ -104,7 +111,7 @@
 
 ### 6. AI 问答（`v6`）
 
-在 V 菜单选择 **6 AI助手** 会打开扩展自带的 AI 问答窗口（在 `VModeHost.exe` 进程内实现，深色界面），刚开始有三个入口按钮：
+在 V 菜单选择 **6 AI助手** 会打开扩展自带的 AI 问答窗口（Flutter UI，由 `VModeHost.exe` 启动并通过本地 TCP 通信，深色界面），刚开始有三个入口按钮：
 
 | 入口 | 说明 |
 | --- | --- |
