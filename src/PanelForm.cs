@@ -1080,17 +1080,16 @@ namespace BingVMode
         {
             if (string.IsNullOrEmpty(text)) return;
             string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
-            int max = 30;
+            int max = 2000;
             int added = 0;
             for (int i = 0; i < lines.Length && added < max; i++)
             {
                 string line = lines[i];
                 if (line.Length == 0 && i == lines.Length - 1) continue;
-                if (line.Length > 200) line = line.Substring(0, 200) + "…";
+                if (line.Length > 500) line = line.Substring(0, 500) + "…";
                 list.Add(new Candidate(line, "", kind));
                 added++;
             }
-            if (lines.Length > max) list.Add(new Candidate("… 输出已截断", "", "cmdsub"));
         }
 
         private static string OneLine(string s, int maxLen)
